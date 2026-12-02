@@ -1,0 +1,95 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "little-planet",
+  "title": "Little Planet",
+  "description": "One straight-down photograph folded live into a round planet that turns under the hand; a click unfolds it back into the flat aerial view.",
+  "dependencies": [
+    "ogl@1.0.11"
+  ],
+  "devDependencies": [],
+  "registryDependencies": [
+    "https://reactmotionkit.com/r/fx-glsl.json",
+    "https://reactmotionkit.com/r/fx-preset.json",
+    "https://reactmotionkit.com/r/fx-runtime.json",
+    "https://reactmotionkit.com/r/motion-presets.json",
+    "https://reactmotionkit.com/r/use-prefers-reduced-motion.json"
+  ],
+  "files": [
+    {
+      "path": "components/effects/little-planet.tsx",
+      "content": "\"use client\"\n\nimport { useEffect, useRef, type CSSProperties, type ReactNode } from \"react\"\nimport { Mesh, Program, Renderer, Texture, Triangle } from \"ogl\"\nimport { usePrefersReducedMotion } from \"@/hooks/use-prefers-reduced-motion\"\nimport { useActive, useEffectPointer, type EffectPath } from \"@/lib/fx-runtime\"\nimport { colorToRgb } from \"@/lib/fx-color\"\nimport { GLSL_GRAIN } from \"@/lib/fx-glsl\"\nimport { resolveFx, type FxPreset } from \"@/lib/fx-preset\"\nimport { type Temperament } from \"@/lib/motion\"\n\nconst PRESETS: Record<NonNullable<LittlePlanetProps[\"preset\"]>, FxPreset> = {\n  cobalt: {\n    colors: [\"oklch(0.42 0.14 255)\", \"oklch(0.33 0.13 258)\", \"oklch(0.97 0.01 90)\"],\n    intensity: 1,\n  },\n  terracotta: {\n    colors: [\"oklch(0.50 0.13 40)\", \"oklch(0.39 0.11 35)\", \"oklch(0.95 0.02 80)\"],\n    intensity: 0.8,\n  },\n  olive: {\n    colors: [\"oklch(0.42 0.08 125)\", \"oklch(0.32 0.07 130)\", \"oklch(0.96 0.02 100)\"],\n    intensity: 1.2,\n  },\n}\n\n/**\n * Little planet: one nadir (straight-down) photograph folded live into a round planet.\n * The photo plane is wrapped onto a sphere by an inverse stereographic projection and the sphere\n * is seen head-on. A single fold parameter goes from the flat photograph (curvature 0, the photo\n * fills the stage) to the planet; the edges curl in first because they leave the sphere first.\n * Pointer: the point the hand indicates eases toward the pole (the planet rolls under the hand);\n * the hand far from the planet relaxes the fold a little. Click: flat <-> planet.\n */\nexport interface LittlePlanetProps {\n  /** Strength of the effect: 1 is as designed, 0 is off. Wins over the preset. */\n  intensity?: number\n  /** Playback speed: 1 is as designed. Wins over the temperament. */\n  speed?: number\n  /** Motion character: scales speed and strength of the effect. Wins over `MotionKitProvider`. */\n  temperament?: Temperament\n  /** Named combination of colors and intensity. */\n  preset?: \"cobalt\" | \"terracotta\" | \"olive\"\n  /** Nadir photograph URL. A power-of-two square (e.g. 2048) gives mirrored, seamless edges. */\n  src: string\n  /** [ground, shadow, rim] as CSS colors. */\n  colors?: string[]\n  /** Photo point (0..1, y down) at the planet's pole. */\n  pole?: [number, number]\n  /** Planet centre as a fraction of the stage (x, y down). */\n  center?: [number, number]\n  /** Planet radius as a fraction of the stage height. */\n  radius?: number\n  /** Photo distance (0..1 of its width) from the pole to the limb. */\n  span?: number\n  /** Fraction of the stage width, from the left, that is dimmed toward the ground when flat. */\n  scrim?: number\n  onFoldChange?: (planet: boolean) => void\n  className?: string\n  style?: CSSProperties\n  children?: ReactNode\n}\n\nconst DEFAULT_COLORS = [\"oklch(0.42 0.14 255)\", \"oklch(0.33 0.13 258)\", \"oklch(0.97 0.01 90)\"]\n\n// Touch: the hand circles the planet (which stands in the upper part on phones) and rolls it.\nconst AROUND_THE_PLANET: EffectPath = (s) => [\n  0.5 + 0.3 * Math.sin(0.7 * s),\n  0.38 + 0.18 * Math.sin(1.1 * s + 0.6),\n]\n\nconst VERT = /* glsl */ `\nattribute vec2 position;\nvoid main(){ gl_Position = vec4(position, 0., 1.); }\n`\n\nconst FRAG = /* glsl */ `\nprecision highp float;\nuniform vec2 uRes;      // css px\nuniform float uDpr;\nuniform sampler2D tPhoto;\nuniform vec2 uC;        // sphere centre, css px, y up\nuniform float uK;       // curvature 1/R (1/css px); 0 = flat\nuniform float uS;       // photo units per css px at the pole\nuniform vec2 uPole;     // photo uv (y up)\nuniform float uSpin;\nuniform float uFold;    // 0..1 for the dressing (limb, shadow, scrim)\nuniform float uScrim;\nuniform vec3 uGround;\nuniform vec3 uShadow;\nuniform vec3 uRim;\nuniform float uSeed;\n${GLSL_GRAIN}\n\nvec3 photoAt(vec2 p){\n  // p: css px from the sphere centre (y up)\n  float r = length(p);\n  float kr = min(uK * r, 1.0);\n  float th = asin(kr);                       // polar angle on the sphere (front hemisphere)\n  float d = r < 1e-4 ? 0.0 : (uK < 1e-6 ? uS * r : 2.0 * uS * tan(th * 0.5) / uK);\n  vec2 dir = r < 1e-4 ? vec2(1.0, 0.0) : p / r;\n  float c = cos(uSpin), s = sin(uSpin);\n  dir = mat2(c, s, -s, c) * dir;\n  return texture2D(tPhoto, uPole + dir * d).rgb;\n}\n\nvoid main(){\n  vec2 px = gl_FragCoord.xy / uDpr;\n  vec2 p = px - uC;\n  float r = length(p);\n  float R = uK > 1e-6 ? 1.0 / uK : 1e9;\n\n  // ground: flat cobalt, a hard offset shadow of the cut-out (noon sun from the upper left)\n  vec3 col = uGround;\n  vec2 sp = p - vec2(0.05, -0.07) * R;\n  float sh = 1.0 - smoothstep(R * 0.985, R * 1.015, length(sp));\n  col = mix(col, uShadow, sh * smoothstep(0.55, 0.95, uFold));\n\n  // the planet, 1 css px anti-aliased limb\n  float inside = clamp(R - r + 0.5, 0.0, 1.0);\n  if (inside > 0.0) {\n    vec3 ph = photoAt(p);\n    // the faintest limb so the disc reads round, nothing more\n    float mu = sqrt(max(0.0, 1.0 - min(uK * r, 1.0) * min(uK * r, 1.0)));\n    ph *= mix(1.0, 0.86 + 0.14 * smoothstep(0.0, 0.55, mu), uFold);\n    // a chalk hairline just inside the limb, like a cut edge\n    float rim = smoothstep(R - 3.0, R - 1.2, r) * (1.0 - smoothstep(R - 1.0, R, r));\n    ph = mix(ph, uRim, rim * 0.55 * uFold);\n    col = mix(col, ph, inside);\n  }\n\n  // flat state: dim the left of the photograph toward the ground so the copy stays readable\n  float left = 1.0 - smoothstep(uRes.x * uScrim * 0.55, uRes.x * uScrim, px.x);\n  float top = 1.0 - smoothstep(min(60.0, uRes.y * 0.067), min(150.0, uRes.y * 0.167), uRes.y - px.y);       // the nav row\n  float bottom = 1.0 - smoothstep(min(90.0, uRes.y * 0.1), min(190.0, uRes.y * 0.21), px.y);             // the facts row and caption\n  float scr = max(left, max(top * 0.85, bottom * 0.9)) * (1.0 - uFold);\n  col = mix(col, uGround * 0.92, scr * 0.78);\n\n  col += grain(gl_FragCoord.xy, uSeed, 0.018);\n  gl_FragColor = vec4(col, 1.0);\n}\n`\n\nconst easeInOut = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)\nconst smooth = (a: number, b: number, x: number) => {\n  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))\n  return t * t * (3 - 2 * t)\n}\n\nexport function LittlePlanet({\n  src,\n  colors: colorsProp,\n  pole = [0.52, 0.5],\n  center = [0.66, 0.53],\n  radius = 0.34,\n  span = 0.36,\n  scrim = 0.6,\n  onFoldChange,\n  className,\n  style,\n  children,\n  temperament,\n  preset = \"cobalt\",\n  intensity: intensityProp,\n  speed: speedProp,\n}: LittlePlanetProps) {\n  const fx = resolveFx(PRESETS, preset, temperament, {\n    colors: colorsProp,\n    intensity: intensityProp,\n    speed: speedProp,\n  })\n  const colors = fx.colors\n  const hostRef = useRef<HTMLDivElement>(null)\n  const stageRef = useRef<HTMLDivElement>(null)\n  const reduced = usePrefersReducedMotion()\n  const active = useActive(hostRef)\n  const effectPointer = useEffectPointer(hostRef, { path: AROUND_THE_PLANET, speed: fx.speed })\n  const live = useRef({\n    active: false,\n    reduced: false,\n    speed: 1,\n    intensity: 1,\n    pointer: { x: 0, y: 0, inside: false },\n    target: 1, // fold target after the intro (1 planet, 0 flat)\n    tweenFrom: 0,\n    tweenT: 1,\n    dirty: true,\n  })\n  live.current.active = active\n  live.current.reduced = reduced\n  live.current.speed = fx.speed\n  live.current.intensity = fx.intensity\n  const foldCb = useRef(onFoldChange)\n  foldCb.current = onFoldChange\n\n  const ground = colors[0] ?? DEFAULT_COLORS[0]!\n  const shadow = colors[1] ?? DEFAULT_COLORS[1]!\n  const rim = colors[2] ?? DEFAULT_COLORS[2]!\n\n  useEffect(() => {\n    const host = hostRef.current\n    const stage = stageRef.current\n    if (!host || !stage) return\n    const L = live.current\n    let raf = 0\n    let disposed = false\n    let renderer: Renderer | null = null\n    let canvas: HTMLCanvasElement | null = null\n    let cleanupGl = () => {}\n\n    // state used by the loop, declared before the first resize/frame\n    let w = 1\n    let h = 1\n    let loaded = false\n    let introT = 0\n    let fold = 0 // animated fold (intro / click), 0..1\n    let fold2 = 1 // pointer relaxation, multiplies fold\n    let spin = 0.35\n    const off = { x: 0, y: 0 }\n    let last = performance.now()\n    let first = true\n\n    const start = () => {\n      if (disposed) return\n      canvas = document.createElement(\"canvas\")\n      canvas.style.cssText = \"position:absolute;inset:0;width:100%;height:100%;display:block\"\n      stage.appendChild(canvas)\n      try {\n        renderer = new Renderer({\n          canvas,\n          dpr: Math.min(window.devicePixelRatio || 1, 2),\n          alpha: false,\n          depth: false,\n          antialias: false,\n        })\n      } catch {\n        canvas.remove()\n        canvas = null\n        return\n      }\n      const gl = renderer.gl\n      const tex = new Texture(gl, {\n        generateMipmaps: true,\n        minFilter: gl.LINEAR_MIPMAP_LINEAR,\n        magFilter: gl.LINEAR,\n        wrapS: gl.MIRRORED_REPEAT,\n        wrapT: gl.MIRRORED_REPEAT,\n        anisotropy: 8,\n      })\n      const img = new Image()\n      img.decoding = \"async\"\n      img.onload = () => {\n        if (disposed) return\n        tex.image = img\n        loaded = true\n        L.dirty = true\n      }\n      img.src = src\n\n      const program = new Program(gl, {\n        vertex: VERT,\n        fragment: FRAG,\n        uniforms: {\n          tPhoto: { value: tex },\n          uRes: { value: [1, 1] },\n          uDpr: { value: 1 },\n          uC: { value: [0, 0] },\n          uK: { value: 0 },\n          uS: { value: 0.001 },\n          uPole: { value: [pole[0], 1 - pole[1]] },\n          uSpin: { value: 0 },\n          uFold: { value: 0 },\n          uScrim: { value: scrim },\n          uGround: { value: colorToRgb(ground) },\n          uShadow: { value: colorToRgb(shadow) },\n          uRim: { value: colorToRgb(rim) },\n          uSeed: { value: 0 },\n        },\n      })\n      const mesh = new Mesh(gl, { geometry: new Triangle(gl), program })\n      const u = program.uniforms as Record<string, { value: unknown }>\n\n      const resize = () => {\n        if (!renderer) return\n        w = Math.max(1, host.clientWidth)\n        h = Math.max(1, host.clientHeight)\n        renderer.dpr = Math.min(window.devicePixelRatio || 1, 2)\n        renderer.setSize(w, h)\n        u.uRes!.value = [w, h]\n        u.uDpr!.value = renderer.dpr\n        L.dirty = true\n      }\n      const ro = new ResizeObserver(resize)\n      ro.observe(host)\n      resize()\n\n      const frame = (now: number) => {\n        raf = requestAnimationFrame(frame)\n        const dt = Math.min((now - last) / 1000, 1 / 20)\n        last = now\n        if (!loaded) return\n        if (!L.active && !first) return\n        const still = L.reduced\n        const narrow = w < 720 && h > w * 0.75\n\n        // geometry of the planet state\n        const Rp = Math.min(h * radius, w * (narrow ? 0.4 : 0.36))\n        const cp = narrow ? [w * 0.5, h * 0.36] : [w * center[0], h * (1 - center[1])]\n        const sPlanet = span / Rp\n        const sFlat = 1 / Math.max(w, h) / 1.02\n\n        if (still) {\n          fold = 1\n          fold2 = 1\n          off.x = 0\n          off.y = 0\n          if (!L.dirty && !first) return\n        } else {\n          // intro: hold the flat aerial, then fold in 1.6 s; afterwards clicks tween over 1.2 s\n          if (introT < 2.1) {\n            introT += dt\n            fold = easeInOut(Math.min(1, Math.max(0, (introT - 0.45) / 1.6)))\n            if (introT >= 2.1) {\n              L.tweenFrom = 1\n              L.tweenT = 1\n            }\n          } else {\n            L.tweenT = Math.min(1, L.tweenT + dt / 1.2)\n            fold = L.tweenFrom + (L.target - L.tweenFrom) * easeInOut(L.tweenT)\n          }\n          spin += dt * L.speed * ((Math.PI * 2) / 140)\n\n          // pointer: the indicated photo point eases toward the pole; far hand relaxes the fold\n          const P = L.pointer\n          const pointer = effectPointer.current\n          P.inside = pointer.inside\n          if (pointer.inside) {\n            P.x = pointer.x * w\n            P.y = pointer.y * h\n          }\n          let tx = 0\n          let ty = 0\n          let relax = 1\n          if (P.inside) {\n            const R = Rp / Math.max(0.02, fold)\n            const cx = cp[0]! + (w * 0.5 - cp[0]!) * (1 - smooth(0, 1, fold))\n            const cy = cp[1]! + (h * 0.5 - cp[1]!) * (1 - smooth(0, 1, fold))\n            const dx = P.x - cx\n            const dy = cy - P.y // y up\n            const rr = Math.hypot(dx, dy)\n            const kr = Math.min(rr / R, 0.999)\n            const s = sPlanet + (sFlat - sPlanet) * (1 - fold)\n            const d = 2 * s * Math.tan(Math.asin(kr) * 0.5) * R\n            const k = rr > 1e-3 ? (Math.min(d, 0.55) * 0.42 * L.intensity) / rr : 0\n            const c = Math.cos(spin)\n            const sn = Math.sin(spin)\n            tx = (c * dx - sn * dy) * k\n            ty = (sn * dx + c * dy) * k\n            relax = 1 - 0.07 * smooth(1.05, 2.4, rr / Rp) * fold\n          }\n          const ke = 1 - Math.exp(-dt * 3.4) // ~0.06 per frame at 60 fps\n          off.x += (tx - off.x) * ke\n          off.y += (ty - off.y) * ke\n          fold2 += (relax - fold2) * (1 - Math.exp(-dt * 2.6))\n        }\n\n        const f = Math.min(1, Math.max(0, fold * fold2))\n        const fe = smooth(0, 1, f)\n        const fc = smooth(0, 1, fold)\n        const cx = cp[0]! + (w * 0.5 - cp[0]!) * (1 - fc)\n        const cy = cp[1]! + (h * 0.5 - cp[1]!) * (1 - fc)\n        // curvature grows with the fold; the scale goes from \"cover\" to the planet's span\n        const kappa = Math.pow(f, 1.6) / Rp\n        const s = sFlat + (sPlanet - sFlat) * fe\n\n        first = false\n        L.dirty = false\n        u.uC!.value = [cx, h - cy]\n        u.uK!.value = kappa\n        u.uS!.value = s\n        u.uPole!.value = [pole[0] + off.x, 1 - pole[1] + off.y]\n        u.uSpin!.value = still ? 0.35 : spin\n        u.uFold!.value = f\n        u.uSeed!.value = still ? 1 : Math.floor(now / 42) % 97\n        renderer!.render({ scene: mesh })\n        canvas!.style.opacity = \"1\"\n      }\n      canvas.style.opacity = \"0\"\n      canvas.style.transition = \"opacity .25s\"\n      raf = requestAnimationFrame(frame)\n      cleanupGl = () => {\n        ro.disconnect()\n        img.onload = null\n      }\n    }\n\n    // start after a frame so StrictMode's instant mount/unmount never creates a context\n    const boot = requestAnimationFrame(() => start())\n    return () => {\n      disposed = true\n      cancelAnimationFrame(boot)\n      cancelAnimationFrame(raf)\n      raf = 0\n      cleanupGl()\n      if (renderer) renderer.gl.getExtension(\"WEBGL_lose_context\")?.loseContext()\n      canvas?.remove()\n      canvas = null\n      renderer = null\n    }\n  }, [src, ground, shadow, rim, pole[0], pole[1], center[0], center[1], radius, span, scrim])\n\n  useEffect(() => {\n    live.current.dirty = true\n  }, [reduced, active])\n\n  useEffect(() => {\n    const host = hostRef.current\n    if (!host) return\n    const onClick = (e: MouseEvent) => {\n      if ((e.target as HTMLElement).closest(\"a,button,input,select,textarea,label\")) return\n      const L = live.current\n      if (L.reduced) return\n      const now = L.tweenFrom + (L.target - L.tweenFrom) * easeInOut(L.tweenT)\n      L.tweenFrom = now\n      L.target = L.target > 0.5 ? 0 : 1\n      L.tweenT = 0\n      foldCb.current?.(L.target > 0.5)\n    }\n    host.addEventListener(\"click\", onClick)\n    return () => {\n      host.removeEventListener(\"click\", onClick)\n    }\n  }, [])\n\n  return (\n    <div\n      ref={hostRef}\n      className={className}\n      style={{\n        position: \"relative\",\n        width: \"100%\",\n        height: \"100%\",\n        overflow: \"hidden\",\n        containerType: \"size\",\n        ...style,\n      }}\n    >\n      <div ref={stageRef} aria-hidden style={{ position: \"absolute\", inset: 0 }} />\n      {children}\n    </div>\n  )\n}\n",
+      "type": "registry:ui",
+      "target": "components/effects/little-planet.tsx"
+    }
+  ],
+  "meta": {
+    "tier": "free",
+    "collection": "effects",
+    "needsImage": true,
+    "mobile": "ghost",
+    "addedAt": "2026-11-09",
+    "tags": [
+      "image",
+      "webgl",
+      "projection",
+      "planet",
+      "decorative"
+    ],
+    "triggers": [
+      "pointer",
+      "click"
+    ],
+    "wave": "fx1",
+    "showcase": 8,
+    "tech": [
+      "webgl"
+    ],
+    "presets": [
+      "cobalt",
+      "terracotta",
+      "olive"
+    ],
+    "keyboard": [],
+    "reducedMotion": "The folded planet, still; it does not turn, follow the hand or unfold.",
+    "heavy": true,
+    "ai": {
+      "summary": "Hero image that folds a top-down photo into a turning round planet, for travel and drone pages",
+      "useCases": [
+        "Hero image of a travel, mapping or drone page",
+        "Aerial photo of a town, island or site",
+        "Cover that folds from flat view to planet on click"
+      ],
+      "whenToUse": "Use it for the hero of a travel, mapping or drone page, with a photograph shot straight down. Needs src (required); it folds from flat to planet on load, turns slowly, a click folds or unfolds it and onFoldChange reports the state.",
+      "whenNotToUse": "Too much for dense data screens, forms or long text, and wrong for photos not shot straight down. For a calm hero use a plain still photograph.",
+      "pairsWith": [
+        "morphing-navbar"
+      ],
+      "contexts": [
+        "landing",
+        "marketing-site"
+      ],
+      "keywords": [
+        "planet",
+        "aerial",
+        "drone",
+        "hero image",
+        "panorama",
+        "fold",
+        "travel",
+        "map",
+        "hover",
+        "photo effect"
+      ],
+      "triggers": [
+        "hover",
+        "click",
+        "load",
+        "ambient"
+      ]
+    }
+  },
+  "categories": [
+    "effect-media"
+  ],
+  "type": "registry:ui"
+}

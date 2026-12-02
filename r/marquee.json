@@ -1,0 +1,96 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "marquee",
+  "title": "Marquee",
+  "description": "Infinite horizontal or vertical ticker that eases to a stop on hover, focus or pause and stops when off screen.",
+  "dependencies": [
+    "motion"
+  ],
+  "devDependencies": [],
+  "registryDependencies": [
+    "utils",
+    "https://reactmotionkit.com/r/compose-refs.json",
+    "https://reactmotionkit.com/r/motion-kit.json",
+    "https://reactmotionkit.com/r/motion-presets.json",
+    "https://reactmotionkit.com/r/use-should-animate.json"
+  ],
+  "files": [
+    {
+      "path": "ui/marquee.tsx",
+      "content": "\"use client\"\n\nimport { animate } from \"motion/react\"\nimport {\n  type ComponentProps,\n  type CSSProperties,\n  type FocusEvent,\n  Fragment,\n  useEffect,\n  useRef,\n  useState,\n} from \"react\"\n\nimport { useShouldAnimate } from \"@/hooks/use-should-animate\"\nimport { composeRefs } from \"@/lib/compose-refs\"\nimport { durations, easings, type Temperament } from \"@/lib/motion\"\nimport { useMotionKit } from \"@/lib/motion-kit\"\nimport { cn } from \"@/lib/utils\"\n\ntype Direction = \"left\" | \"right\" | \"up\" | \"down\"\n\nexport interface MarqueeProps extends ComponentProps<\"div\"> {\n  /** Which way the content travels. */\n  direction?: Direction\n  /** Travel speed in pixels per second. */\n  speed?: number\n  /** Ease to a stop while the pointer is over the marquee or focus is inside it. */\n  pauseOnHover?: boolean\n  /**\n   * Hold the strip, for a still frame or a pause button you render. A change eases the strip to a\n   * stop or back up to speed, like hover does.\n   */\n  paused?: boolean\n  /** Fade the content out at both edges (a mask, so it blends into any surface in both themes). */\n  fade?: boolean\n  /** Space between items, as any CSS length. */\n  gap?: string\n  /**\n   * How it stops and restarts on hover: a smooth glide with `calm`, a small\n   * rock back before resting with `playful`. Wins over `MotionKitProvider`.\n   */\n  temperament?: Temperament\n}\n\n// Width of the edge fade: 12% of the strip, never more than 6rem (96px). Shared by the mask and\n// by the focus glide, which keeps a focused item clear of the faded edges.\nconst FADE_RATIO = 0.12\nconst FADE_MAX = 96\nconst FADE_STOP = \"min(12%,6rem)\"\n\nconst FOCUSABLE = \"a[href],button,input,select,textarea,summary,[tabindex],[contenteditable]\"\n\n/**\n * Infinitely scrolling row or column of content, for live tickers, activity feeds or tags. Runs\n * on the compositor, eases to a stop on hover and focus, glides a keyboard-focused item clear of\n * the faded edges, pauses off-screen and in hidden tabs, follows the global time scale, and\n * becomes a static, manually scrollable list for reduced motion. Items stay clickable in every\n * copy; only the first copy is in the tab order and the accessibility tree.\n */\nexport function Marquee({\n  direction = \"left\",\n  speed = 40,\n  pauseOnHover = true,\n  paused = false,\n  fade = true,\n  gap = \"2rem\",\n  temperament,\n  className,\n  style,\n  children,\n  ref,\n  ...props\n}: MarqueeProps) {\n  const rootRef = useRef<HTMLDivElement>(null)\n  const trackRef = useRef<HTMLDivElement>(null)\n  const animationRef = useRef<Animation | null>(null)\n  const [hovered, setHovered] = useState(false)\n  const [copySize, setCopySize] = useState(0)\n  const { shouldAnimate, reducedMotion } = useShouldAnimate(rootRef)\n  const motionKit = useMotionKit(temperament)\n\n  const vertical = direction === \"up\" || direction === \"down\"\n  const reverse = direction === \"right\" || direction === \"down\"\n\n  // Repeat the content until one copy fills the container, then measure that\n  // copy so the speed stays constant at any size.\n  const repeatRef = useRef(1)\n  const [repeat, setRepeat] = useState(1)\n\n  useEffect(() => {\n    const root = rootRef.current\n    const copy = trackRef.current?.firstElementChild\n    if (!root || !copy || reducedMotion) return\n    const measure = () => {\n      const size = (rect: DOMRect) => (vertical ? rect.height : rect.width)\n      const unit = size(copy.getBoundingClientRect()) / repeatRef.current\n      if (unit === 0) return\n      const next = Math.max(1, Math.ceil(size(root.getBoundingClientRect()) / unit))\n      repeatRef.current = next\n      setRepeat(next)\n      setCopySize(unit * next)\n    }\n    measure()\n    const observer = new ResizeObserver(measure)\n    observer.observe(root)\n    observer.observe(copy)\n    return () => {\n      observer.disconnect()\n    }\n  }, [vertical, reducedMotion])\n\n  // (Re)create the loop when its geometry changes, keeping the current progress.\n  useEffect(() => {\n    const track = trackRef.current\n    if (!track || reducedMotion || copySize === 0 || typeof track.animate !== \"function\") return\n\n    const axis = vertical ? \"Y\" : \"X\"\n    const keyframes = [\n      { transform: `translate${axis}(0)` },\n      { transform: `translate${axis}(-50%)` },\n    ]\n    const previous = animationRef.current\n    const progress =\n      previous?.effect && previous.currentTime !== null\n        ? Number(previous.currentTime) / Number(previous.effect.getTiming().duration)\n        : 0\n    previous?.cancel()\n\n    const duration = (copySize / Math.max(speed, 1)) * 1000\n    const animation = track.animate(reverse ? [...keyframes].reverse() : keyframes, {\n      duration,\n      iterations: Infinity,\n      easing: \"linear\",\n    })\n    animation.currentTime = (progress % 1) * duration\n    animation.pause()\n    animationRef.current = animation\n\n    return () => {\n      animation.cancel()\n      if (animationRef.current === animation) animationRef.current = null\n    }\n  }, [copySize, speed, vertical, reverse, reducedMotion])\n\n  // Play only while visible; ease the playback rate down to zero on hover, focus or `paused`.\n  const stopped = paused || (pauseOnHover && hovered)\n  useEffect(() => {\n    const animation = animationRef.current\n    if (!animation) return\n    if (!shouldAnimate) {\n      animation.pause()\n      return\n    }\n    const target = stopped ? 0 : motionKit.timeScale\n    // Already still (a `paused` first frame): stay put instead of starting to stop.\n    if (target === 0 && animation.playState !== \"running\") return\n    animation.play()\n    // The global time scale slows the loop itself; the stop glides the rate to zero with an\n    // ease-out curve: a rate that overshoots would run the strip backwards.\n    const controls = animate(animation.playbackRate, target, {\n      duration: motionKit.seconds(durations.emphasis),\n      ease: easings.outExpo,\n      onUpdate: (rate) => {\n        animation.updatePlaybackRate(rate)\n      },\n      onComplete: () => {\n        if (target === 0) animation.pause()\n      },\n    })\n    return () => {\n      controls.stop()\n    }\n  }, [shouldAnimate, stopped, copySize, motionKit])\n\n  // Copies only fill the loop: keep their buttons and links clickable but out of the tab order.\n  useEffect(() => {\n    for (const node of trackRef.current?.querySelectorAll(\n      `[data-marquee-copy] :is(${FOCUSABLE})`,\n    ) ?? []) {\n      node.setAttribute(\"tabindex\", \"-1\")\n    }\n  })\n\n  // Glide a focused item clear of the faded edges, along the loop, so it is fully readable.\n  const glideRef = useRef<{ stop: () => void } | null>(null)\n  const glideIntoView = (event: FocusEvent<HTMLDivElement>) => {\n    const root = rootRef.current\n    const animation = animationRef.current\n    const timing = animation?.effect?.getTiming()\n    if (!root || !animation || !timing || event.target === root || copySize === 0) return\n    const box = root.getBoundingClientRect()\n    const item = event.target.getBoundingClientRect()\n    const length = vertical ? box.height : box.width\n    const inset = fade ? Math.min(length * FADE_RATIO, FADE_MAX) : 0\n    // Measure as if unscrolled: the browser may already have scrolled the strip to the item.\n    const start = vertical\n      ? item.top - box.top + root.scrollTop\n      : item.left - box.left + root.scrollLeft\n    root.scrollLeft = 0\n    root.scrollTop = 0\n    const end = start + (vertical ? item.height : item.width)\n    const shift = start < inset ? start - inset : end > length - inset ? end - (length - inset) : 0\n    if (shift === 0) return\n    const duration = Number(timing.duration)\n    const from = Number(animation.currentTime ?? 0)\n    const to = from + (shift / copySize) * duration * (reverse ? -1 : 1)\n    glideRef.current?.stop()\n    glideRef.current = animate(from, to, {\n      ...motionKit.spring,\n      onUpdate: (time) => {\n        animation.currentTime = ((time % duration) + duration) % duration\n      },\n    })\n  }\n  useEffect(\n    () => () => {\n      glideRef.current?.stop()\n    },\n    [],\n  )\n\n  // A mask, not a gradient overlay: the edges fade into whatever surface sits behind, in both themes.\n  const mask = `linear-gradient(to ${vertical ? \"bottom\" : \"right\"},transparent,#000 ${FADE_STOP},#000 calc(100% - ${FADE_STOP}),transparent)`\n\n  const copyClass = cn(\n    \"flex shrink-0 gap-(--marquee-gap)\",\n    // Columns stretch items to a shared width; rows center them on the cross axis.\n    vertical\n      ? \"flex-col items-stretch pb-(--marquee-gap)\"\n      : \"flex-row items-center pr-(--marquee-gap)\",\n  )\n\n  return (\n    <div\n      data-slot=\"marquee\"\n      data-direction={direction}\n      data-state={reducedMotion ? \"static\" : shouldAnimate && !stopped ? \"running\" : \"paused\"}\n      ref={composeRefs(rootRef, ref)}\n      onPointerEnter={() => {\n        setHovered(true)\n      }}\n      onPointerLeave={() => {\n        setHovered(false)\n      }}\n      onFocus={(event) => {\n        setHovered(true)\n        if (!reducedMotion) glideIntoView(event)\n      }}\n      // Focusing a clipped item makes the browser scroll the strip; the loop owns the position.\n      onScroll={(event) => {\n        if (reducedMotion) return\n        event.currentTarget.scrollLeft = 0\n        event.currentTarget.scrollTop = 0\n      }}\n      onBlur={(event) => {\n        if (!event.currentTarget.contains(event.relatedTarget)) setHovered(false)\n      }}\n      className={cn(\n        \"relative flex\",\n        vertical ? \"flex-col\" : \"flex-row\",\n        reducedMotion ? (vertical ? \"overflow-y-auto\" : \"overflow-x-auto\") : \"overflow-hidden\",\n        className,\n      )}\n      style={\n        {\n          \"--marquee-gap\": gap,\n          ...(fade && { maskImage: mask, WebkitMaskImage: mask }),\n          ...style,\n        } as CSSProperties\n      }\n      // Scrollable regions must be keyboard-reachable (WCAG 2.1.1, axe scrollable-region-focusable).\n      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex\n      tabIndex={reducedMotion ? 0 : undefined}\n      {...props}\n    >\n      <div\n        ref={trackRef}\n        className={cn(\n          \"flex shrink-0\",\n          vertical ? \"flex-col\" : \"flex-row\",\n          shouldAnimate && \"will-change-transform\",\n        )}\n      >\n        {reducedMotion ? (\n          <div className={copyClass}>{children}</div>\n        ) : (\n          <>\n            <div className={copyClass}>\n              {children}\n              {Array.from({ length: repeat - 1 }, (_, i) => (\n                // Repeats only fill space; assistive tech reads the content once.\n                <div key={i} aria-hidden data-marquee-copy className=\"contents\">\n                  {children}\n                </div>\n              ))}\n            </div>\n            <div aria-hidden data-marquee-copy className={copyClass}>\n              {Array.from({ length: repeat }, (_, i) => (\n                <Fragment key={i}>{children}</Fragment>\n              ))}\n            </div>\n          </>\n        )}\n      </div>\n    </div>\n  )\n}\n",
+      "type": "registry:ui"
+    }
+  ],
+  "meta": {
+    "tier": "free",
+    "collection": "interface",
+    "needsImage": false,
+    "addedAt": "2026-10-12",
+    "tags": [
+      "marquee",
+      "ticker",
+      "activity",
+      "feed",
+      "loop"
+    ],
+    "triggers": [
+      "ambient",
+      "hover"
+    ],
+    "wave": "0",
+    "tech": [],
+    "presets": [],
+    "keyboard": [
+      {
+        "keys": "Tab",
+        "action": "Moving focus into the marquee eases it to a stop until focus leaves; a focused item under a faded edge glides into full view"
+      }
+    ],
+    "reducedMotion": "Shows a single static row of items that can be scrolled by hand; no loop.",
+    "heavy": false,
+    "ai": {
+      "summary": "Infinite ticker for live activity strips that stops on hover or focus",
+      "useCases": [
+        "Live activity strip of deploys and incidents in an ops dashboard",
+        "Vertical feed of incoming orders in a store admin sidebar",
+        "Recent events whose items open a detail or filter a table",
+        "Ticker with a Pause button for touch screens"
+      ],
+      "whenToUse": "Use it for a stream that is worth a glance but not a full read. Items can be links or buttons and stay clickable; render a pause control and keep to one per screen.",
+      "whenNotToUse": "Do not use it for prices, instructions or anything people must read in full; use a plain list or `data-table`. With reduced motion it becomes a static scrollable row.",
+      "pairsWith": [
+        "status-badge",
+        "data-table",
+        "countdown"
+      ],
+      "contexts": [
+        "dashboard",
+        "saas-app",
+        "data",
+        "marketing-site"
+      ],
+      "keywords": [
+        "marquee",
+        "ticker",
+        "infinite loop",
+        "activity feed",
+        "news ticker",
+        "strip",
+        "live events",
+        "carousel",
+        "vertical",
+        "pause"
+      ],
+      "triggers": [
+        "ambient",
+        "hover",
+        "focus",
+        "value"
+      ]
+    }
+  },
+  "categories": [
+    "layout"
+  ],
+  "type": "registry:ui"
+}

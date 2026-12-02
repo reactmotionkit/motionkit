@@ -1,0 +1,96 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "switch",
+  "title": "Switch",
+  "description": "Toggle switch whose thumb charges on press, springs across, squashes against the far wall and settles, with optional icons inside.",
+  "dependencies": [
+    "@radix-ui/react-switch",
+    "motion"
+  ],
+  "devDependencies": [],
+  "registryDependencies": [
+    "utils",
+    "https://reactmotionkit.com/r/motion-presets.json",
+    "https://reactmotionkit.com/r/motion-kit.json"
+  ],
+  "files": [
+    {
+      "path": "ui/switch.tsx",
+      "content": "\"use client\"\n\nimport * as SwitchPrimitive from \"@radix-ui/react-switch\"\nimport { animate, AnimatePresence, motion, useMotionValue, useTransform } from \"motion/react\"\nimport { type ComponentProps, type ReactNode, useEffect, useState } from \"react\"\n\nimport { durations, type Temperament } from \"@/lib/motion\"\nimport { useMotionKit } from \"@/lib/motion-kit\"\nimport { cn } from \"@/lib/utils\"\n\n/** A spread on purpose: the shadcn CLI rewrites a literal `asChild` for Base UI projects. */\nconst slotted = { asChild: true } as const\n\n/** Track and thumb geometry per size, in pixels. */\nconst SIZES = {\n  sm: { width: 36, height: 20, thumb: 16, icon: \"[&_svg]:size-2.5\" },\n  md: { width: 44, height: 24, thumb: 20, icon: \"[&_svg]:size-3\" },\n  lg: { width: 56, height: 30, thumb: 26, icon: \"[&_svg]:size-3.5\" },\n} as const\n\n/** Gap between the thumb and the track edge, in pixels. */\nconst INSET = 2\n\n/*\n * The temperament's squash is a fraction of an element's size. A switch thumb\n * is tiny (16-26px), so the press stretch is that amount amplified: about 6%\n * calm, 20% lively and 44% playful of the thumb's width.\n */\nconst THUMB_STRETCH = 4\n\n/*\n * Wall squash stops at a third of the thumb's width: past that a 16-26px circle\n * stops reading as a soft ball and starts reading as broken.\n */\nconst MAX_WALL_SQUASH = 0.35\n\n/*\n * Volume is only partly kept while flattening (exact preservation would be\n * 1 + v): the full bulge looks like the thumb inflating, 0.6 of it reads as soft.\n */\nconst WALL_BULGE = 0.6\n\n/*\n * Thumb icons roll in with the thumb: a quarter turn in the travel direction,\n * growing from 40% so they come out of the thumb rather than pop.\n */\nconst ICON_ENTER = { scale: 0.4, rotate: 90 }\n\nexport interface SwitchProps extends Omit<\n  ComponentProps<typeof SwitchPrimitive.Root>,\n  \"asChild\" | \"children\"\n> {\n  /** Track and thumb size. */\n  size?: keyof typeof SIZES\n  /** Icon shown inside the thumb while on (e.g. a check or a sun). */\n  checkedIcon?: ReactNode\n  /** Icon shown inside the thumb while off (e.g. a cross or a moon). */\n  uncheckedIcon?: ReactNode\n  /** Motion character: `calm`, `lively` or `playful`. Defaults to the provider's, else `lively`. */\n  temperament?: Temperament\n}\n\n/**\n * Toggle switch with weight. Pressing charges the thumb (it stretches toward\n * where it will go), releasing throws it across on a spring, and instead of\n * overshooting the track it squashes against the far wall and settles with the\n * temperament's bounce. Built on Radix Switch: a real `role=\"switch\"` button\n * that works with Space and Enter, forms and labels.\n */\nexport function Switch({\n  size = \"md\",\n  checkedIcon,\n  uncheckedIcon,\n  temperament,\n  checked: checkedProp,\n  defaultChecked = false,\n  onCheckedChange,\n  disabled,\n  className,\n  style,\n  onPointerDown,\n  onPointerUp,\n  onPointerLeave,\n  onPointerCancel,\n  onKeyDown,\n  onKeyUp,\n  onBlur,\n  ...props\n}: SwitchProps) {\n  const motionKit = useMotionKit(temperament)\n  const [internal, setInternal] = useState(defaultChecked)\n  const [pressed, setPressed] = useState(false)\n  const checked = checkedProp ?? internal\n  // The side the thumb rested on when pressed: it stretches away from it, toward where it goes.\n  const [anchor, setAnchor] = useState<0 | 1>(checked ? 1 : 0)\n  const geometry = SIZES[size]\n  const travel = geometry.width - geometry.thumb - INSET * 2\n\n  // Raw spring position. It may overshoot the track; the overshoot becomes wall squash.\n  const position = useMotionValue(checked ? travel : 0)\n  const x = useTransform(position, (v) => Math.min(Math.max(v, 0), travel))\n  const impact = useTransform(position, (v) => {\n    const overflow = v > travel ? v - travel : v < 0 ? -v : 0\n    return Math.min(overflow / geometry.thumb, MAX_WALL_SQUASH)\n  })\n  const wallScaleX = useTransform(impact, (v) => 1 - v)\n  // Flattening bulges it a little vertically, so the thumb reads as soft, not shrinking.\n  const wallScaleY = useTransform(impact, (v) => 1 + v * WALL_BULGE)\n\n  const { spring } = motionKit\n  useEffect(() => {\n    const controls = animate(position, checked ? travel : 0, spring)\n    return () => {\n      controls.stop()\n    }\n  }, [checked, travel, position, spring])\n\n  const charge = () => {\n    setAnchor(checked ? 1 : 0)\n    setPressed(true)\n  }\n  const release = () => {\n    setPressed(false)\n  }\n\n  const stretch = motionKit.values.squash * THUMB_STRETCH\n  // Charge: wider toward the travel direction, a touch flatter. Release: back to round.\n  const pressPose = pressed\n    ? { scaleX: 1 + stretch, scaleY: 1 - motionKit.values.squash }\n    : { scaleX: 1, scaleY: 1 }\n  const icon = checked ? checkedIcon : uncheckedIcon\n\n  return (\n    <SwitchPrimitive.Root\n      data-slot=\"switch\"\n      data-pressed={pressed || undefined}\n      data-temperament={motionKit.temperament}\n      checked={checked}\n      disabled={disabled}\n      onCheckedChange={(next) => {\n        if (checkedProp === undefined) setInternal(next)\n        onCheckedChange?.(next)\n      }}\n      onPointerDown={(event) => {\n        if (event.button === 0 && !disabled) charge()\n        onPointerDown?.(event)\n      }}\n      onPointerUp={(event) => {\n        release()\n        onPointerUp?.(event)\n      }}\n      onPointerLeave={(event) => {\n        release()\n        onPointerLeave?.(event)\n      }}\n      onPointerCancel={(event) => {\n        release()\n        onPointerCancel?.(event)\n      }}\n      onKeyDown={(event) => {\n        if ((event.key === \" \" || event.key === \"Enter\") && !event.repeat) charge()\n        onKeyDown?.(event)\n      }}\n      onKeyUp={(event) => {\n        release()\n        onKeyUp?.(event)\n      }}\n      onBlur={(event) => {\n        release()\n        onBlur?.(event)\n      }}\n      className={cn(\n        \"group/switch peer relative inline-flex shrink-0 cursor-pointer items-center rounded-full outline-none\",\n        \"bg-input shadow-[inset_0_1px_2px_0_rgb(0_0_0/0.14),inset_0_0_0_1px_rgb(0_0_0/0.04)] dark:shadow-[inset_0_1px_2px_0_rgb(0_0_0/0.4),inset_0_0_0_1px_rgb(255_255_255/0.06)]\",\n        \"transition-[background-color,box-shadow,filter] ease-out\",\n        \"data-[state=checked]:bg-primary data-[state=checked]:shadow-[inset_0_1px_2px_0_rgb(0_0_0/0.22),0_2px_10px_-2px_color-mix(in_oklch,var(--primary)_45%,transparent)]\",\n        // The small size keeps a 24px tall hit area (WCAG 2.5.8) without growing visually.\n        size === \"sm\" && \"after:absolute after:inset-x-0 after:-inset-y-0.5 after:content-['']\",\n        \"focus-visible:ring-[3px] focus-visible:ring-ring/50\",\n        \"disabled:cursor-not-allowed disabled:opacity-50\",\n        className,\n      )}\n      style={{\n        width: geometry.width,\n        height: geometry.height,\n        padding: INSET,\n        transitionDuration: `${motionKit.seconds(durations.standard)}s`,\n        ...style,\n      }}\n      {...props}\n    >\n      <SwitchPrimitive.Thumb {...slotted}>\n        <motion.span\n          data-slot=\"switch-thumb\"\n          className=\"pointer-events-none relative block\"\n          style={{ width: geometry.thumb, height: geometry.thumb, x }}\n        >\n          {/* Hover and focus halo: a soft state layer that grows out from behind the thumb. */}\n          <span\n            aria-hidden\n            data-slot=\"switch-halo\"\n            className={cn(\n              \"absolute -inset-[30%] scale-50 rounded-full bg-foreground/10 opacity-0 transition-[transform,opacity] ease-out\",\n              \"group-data-[state=checked]/switch:bg-primary/20 dark:bg-foreground/15\",\n              \"group-hover/switch:scale-100 group-hover/switch:opacity-100\",\n              \"group-focus-visible/switch:scale-100 group-focus-visible/switch:opacity-100\",\n              \"group-disabled/switch:hidden\",\n            )}\n            style={{ transitionDuration: `${motionKit.seconds(durations.micro)}s` }}\n          />\n          {/* Wall squash: flattens against the side it lands on. */}\n          <motion.span\n            aria-hidden\n            className=\"absolute inset-0\"\n            style={{ scaleX: wallScaleX, scaleY: wallScaleY, originX: checked ? 1 : 0 }}\n          >\n            {/* Press stretch: grows from the side it rests on, toward where it will go. */}\n            <motion.span\n              className={cn(\n                \"absolute inset-0 rounded-full bg-background\",\n                \"shadow-[0_1px_1px_0_rgb(0_0_0/0.08),0_2px_6px_-1px_rgb(0_0_0/0.22),inset_0_1px_0_0_rgb(255_255_255/0.9),inset_0_-1px_0_0_rgb(0_0_0/0.05)]\",\n                \"dark:bg-foreground dark:shadow-[0_1px_1px_0_rgb(0_0_0/0.3),0_2px_8px_-1px_rgb(0_0_0/0.55),inset_0_1px_0_0_rgb(255_255_255/0.5)]\",\n                \"dark:group-data-[state=checked]/switch:bg-background dark:group-data-[state=checked]/switch:shadow-[0_1px_1px_0_rgb(0_0_0/0.3),0_2px_8px_-1px_rgb(0_0_0/0.45),inset_0_1px_0_0_rgb(255_255_255/0.12)]\",\n              )}\n              style={{ originX: anchor }}\n              initial={false}\n              animate={pressPose}\n              transition={motionKit.springSmall}\n            />\n          </motion.span>\n          <span\n            aria-hidden\n            className={cn(\n              \"absolute inset-0 flex items-center justify-center text-muted-foreground group-data-[state=checked]/switch:text-primary dark:text-muted dark:group-data-[state=checked]/switch:text-primary\",\n              geometry.icon,\n            )}\n          >\n            <AnimatePresence initial={false} mode=\"popLayout\">\n              {icon ? (\n                <motion.span\n                  key={checked ? \"on\" : \"off\"}\n                  className=\"flex\"\n                  initial={\n                    motionKit.reduced\n                      ? { opacity: 0 }\n                      : {\n                          opacity: 0,\n                          scale: ICON_ENTER.scale,\n                          rotate: checked ? -ICON_ENTER.rotate : ICON_ENTER.rotate,\n                        }\n                  }\n                  animate={{ opacity: 1, scale: 1, rotate: 0 }}\n                  exit={\n                    motionKit.reduced ? { opacity: 0 } : { opacity: 0, scale: ICON_ENTER.scale }\n                  }\n                  transition={motionKit.springSmall}\n                >\n                  {icon}\n                </motion.span>\n              ) : null}\n            </AnimatePresence>\n          </span>\n        </motion.span>\n      </SwitchPrimitive.Thumb>\n    </SwitchPrimitive.Root>\n  )\n}\n",
+      "type": "registry:ui"
+    }
+  ],
+  "meta": {
+    "tier": "free",
+    "collection": "interface",
+    "needsImage": false,
+    "addedAt": "2026-10-13",
+    "tags": [
+      "switch",
+      "toggle",
+      "form",
+      "settings"
+    ],
+    "triggers": [
+      "toggle",
+      "press"
+    ],
+    "wave": "champions",
+    "showcase": 14,
+    "tech": [],
+    "presets": [],
+    "keyboard": [
+      {
+        "keys": "Space",
+        "action": "Toggles the switch (the thumb charges while the key is down)"
+      },
+      {
+        "keys": "Enter",
+        "action": "Toggles the switch"
+      },
+      {
+        "keys": "Tab",
+        "action": "Moves focus to and from the switch"
+      }
+    ],
+    "reducedMotion": "The thumb glides to the other side in a short fade-length move with no stretch, squash or bounce.",
+    "heavy": false,
+    "ai": {
+      "summary": "Toggle switch whose thumb squashes against the end",
+      "useCases": [
+        "Notification preferences",
+        "Privacy setting",
+        "Theme setting",
+        "Feature toggle with icons in the thumb"
+      ],
+      "whenToUse": "Use for a setting that takes effect immediately. Optional icons can sit inside the thumb.",
+      "whenNotToUse": "For choices applied when a form is submitted use `checkbox`. For many roles by permissions use `permission-matrix`.",
+      "pairsWith": [
+        "checkbox",
+        "permission-matrix",
+        "form"
+      ],
+      "contexts": [
+        "saas-app",
+        "dashboard",
+        "forms"
+      ],
+      "keywords": [
+        "switch",
+        "toggle",
+        "on off",
+        "setting",
+        "preference",
+        "toggle switch"
+      ],
+      "triggers": [
+        "click",
+        "focus"
+      ]
+    }
+  },
+  "categories": [
+    "controls"
+  ],
+  "type": "registry:ui"
+}
